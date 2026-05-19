@@ -1,0 +1,234 @@
+{
+  "name": "Intelligent Email Classifier & Auto-Router",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": { "item": [{ "mode": "everyMinute" }] },
+        "filters": { "readStatus": "unread", "sender": "" },
+        "options": { "downloadAttachments": false }
+      },
+      "id": "b2c3d4e5-0001-0001-0001-000000000001",
+      "name": "Gmail – Poll Inbox",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const msg = $input.first().json;\nconst body = (msg.snippet || msg.textPlain || '').slice(0, 2000);\nreturn [{ json: { email_id: msg.id, thread_id: msg.threadId, subject: msg.subject || '', from: msg.from || '', body_preview: body, received_at: msg.date } }];"
+      },
+      "id": "b2c3d4e5-0002-0002-0002-000000000002",
+      "name": "Extract Email Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an email triage assistant for a B2B SaaS company. Classify the email and extract key metadata. Respond only with valid JSON.\n\nCategories:\n- support_urgent: billing failure, service down, data loss\n- support_general: how-to questions, feature requests\n- sales_inbound: pricing inquiry, demo request, trial activation\n- partnership: integration, co-marketing, reseller proposals\n- spam_noise: newsletters, cold outreach, automated alerts\n- internal: from company domain or known team member\n\nReturn keys: category (string), confidence (0.0-1.0), sentiment (positive/neutral/negative), action_required (bool), suggested_reply_template (string, 1-2 sentences max, null if spam_noise), priority (1-4, 1=highest)."
+            },
+            {
+              "role": "user",
+              "content": "=From: {{ $json.from }}\nSubject: {{ $json.subject }}\nBody:\n{{ $json.body_preview }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.1,
+          "maxTokens": 400,
+          "responseFormat": "json_object"
+        }
+      },
+      "id": "b2c3d4e5-0003-0003-0003-000000000003",
+      "name": "GPT-4o-mini – Classify Email",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.message.content;\nconst classification = JSON.parse(raw);\nconst email = $('Extract Email Fields').first().json;\nreturn [{ json: { ...email, ...classification } }];"
+      },
+      "id": "b2c3d4e5-0004-0004-0004-000000000004",
+      "name": "Merge Classification + Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [{ "leftValue": "={{ $json.category }}", "rightValue": "support_urgent", "operator": { "type": "string", "operation": "equals" } }]
+              },
+              "renameOutput": true,
+              "outputKey": "support_urgent"
+            },
+            {
+              "conditions": {
+                "conditions": [{ "leftValue": "={{ $json.category }}", "rightValue": "support_general", "operator": { "type": "string", "operation": "equals" } }]
+              },
+              "renameOutput": true,
+              "outputKey": "support_general"
+            },
+            {
+              "conditions": {
+                "conditions": [{ "leftValue": "={{ $json.category }}", "rightValue": "sales_inbound", "operator": { "type": "string", "operation": "equals" } }]
+              },
+              "renameOutput": true,
+              "outputKey": "sales_inbound"
+            },
+            {
+              "conditions": {
+                "conditions": [{ "leftValue": "={{ $json.category }}", "rightValue": "spam_noise", "operator": { "type": "string", "operation": "equals" } }]
+              },
+              "renameOutput": true,
+              "outputKey": "spam_noise"
+            }
+          ],
+          "fallbackOutput": "extra_output"
+        },
+        "options": {}
+      },
+      "id": "b2c3d4e5-0005-0005-0005-000000000005",
+      "name": "Route by Category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "resource": "ticket",
+        "operation": "create",
+        "subject": "=[URGENT] {{ $json.subject }}",
+        "description": "={{ $json.body_preview }}",
+        "priority": "urgent",
+        "tags": { "values": [{ "value": "auto-classified" }, { "value": "llm-triage" }] }
+      },
+      "id": "b2c3d4e5-0006-0006-0006-000000000006",
+      "name": "Zendesk – Create Urgent Ticket",
+      "type": "n8n-nodes-base.zendesk",
+      "typeVersion": 1,
+      "position": [1340, 100]
+    },
+    {
+      "parameters": {
+        "channel": "#support-urgent",
+        "text": "=:rotating_light: *Urgent Support Email*\n• From: {{ $json.from }}\n• Subject: {{ $json.subject }}\n• Confidence: {{ ($json.confidence * 100).toFixed(0) }}%\n• Sentiment: {{ $json.sentiment }}\n\n_Auto-ticket created in Zendesk_",
+        "options": {}
+      },
+      "id": "b2c3d4e5-0007-0007-0007-000000000007",
+      "name": "Slack – Alert Support Lead",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1560, 100]
+    },
+    {
+      "parameters": {
+        "resource": "ticket",
+        "operation": "create",
+        "subject": "={{ $json.subject }}",
+        "description": "={{ $json.body_preview }}",
+        "priority": "normal",
+        "tags": { "values": [{ "value": "auto-classified" }] }
+      },
+      "id": "b2c3d4e5-0008-0008-0008-000000000008",
+      "name": "Zendesk – Create Standard Ticket",
+      "type": "n8n-nodes-base.zendesk",
+      "typeVersion": 1,
+      "position": [1340, 260]
+    },
+    {
+      "parameters": {
+        "resource": "deal",
+        "operation": "create",
+        "name": "=Inbound: {{ $json.from }}",
+        "stage": "New Lead",
+        "additionalFields": {
+          "description": "={{ $json.body_preview }}\n\nSuggested reply: {{ $json.suggested_reply_template }}"
+        }
+      },
+      "id": "b2c3d4e5-0009-0009-0009-000000000009",
+      "name": "HubSpot – Create Sales Deal",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [1340, 420]
+    },
+    {
+      "parameters": {
+        "channel": "#sales",
+        "text": "=:moneybag: *New Inbound Sales Email*\n• From: {{ $json.from }}\n• Subject: {{ $json.subject }}\n• Suggested opener: _{{ $json.suggested_reply_template }}_",
+        "options": {}
+      },
+      "id": "b2c3d4e5-0010-0010-0010-000000000010",
+      "name": "Slack – Notify Sales",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1560, 420]
+    },
+    {
+      "parameters": {
+        "operation": "addLabel",
+        "messageId": "={{ $json.email_id }}",
+        "labelIds": ["SPAM"]
+      },
+      "id": "b2c3d4e5-0011-0011-0011-000000000011",
+      "name": "Gmail – Archive Spam",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1340, 580]
+    }
+  ],
+  "connections": {
+    "Gmail – Poll Inbox": {
+      "main": [[{ "node": "Extract Email Fields", "type": "main", "index": 0 }]]
+    },
+    "Extract Email Fields": {
+      "main": [[{ "node": "GPT-4o-mini – Classify Email", "type": "main", "index": 0 }]]
+    },
+    "GPT-4o-mini – Classify Email": {
+      "main": [[{ "node": "Merge Classification + Email", "type": "main", "index": 0 }]]
+    },
+    "Merge Classification + Email": {
+      "main": [[{ "node": "Route by Category", "type": "main", "index": 0 }]]
+    },
+    "Route by Category": {
+      "support_urgent": [
+        [{ "node": "Zendesk – Create Urgent Ticket", "type": "main", "index": 0 }]
+      ],
+      "support_general": [
+        [{ "node": "Zendesk – Create Standard Ticket", "type": "main", "index": 0 }]
+      ],
+      "sales_inbound": [
+        [{ "node": "HubSpot – Create Sales Deal", "type": "main", "index": 0 }]
+      ],
+      "spam_noise": [
+        [{ "node": "Gmail – Archive Spam", "type": "main", "index": 0 }]
+      ]
+    },
+    "Zendesk – Create Urgent Ticket": {
+      "main": [[{ "node": "Slack – Alert Support Lead", "type": "main", "index": 0 }]]
+    },
+    "HubSpot – Create Sales Deal": {
+      "main": [[{ "node": "Slack – Notify Sales", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": ["email-automation", "llm-classifier", "support", "sales"],
+  "triggerCount": 0,
+  "updatedAt": "2026-05-19T00:00:00.000Z",
+  "versionId": "1"
+}

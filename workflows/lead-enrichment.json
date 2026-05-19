@@ -1,0 +1,224 @@
+{
+  "name": "Lead Enrichment with LLM Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000001",
+      "name": "Webhook – New Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.email }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty" }
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0002-0002-0002-000000000002",
+      "name": "Validate Email Present",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hunter.io/v2/email-finder?domain={{ $json.company_domain }}&api_key={{ $credentials.hunterApiKey }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0003-0003-0003-000000000003",
+      "name": "Hunter.io – Company Lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.clearbit.com/v2/companies/find?domain={{ $json.company_domain }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0004-0004-0004-000000000004",
+      "name": "Clearbit – Firmographic Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 360]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0005-0005-0005-000000000005",
+      "name": "Merge Enrichment Data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [900, 280]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a B2B sales intelligence assistant. Given raw lead and company data, produce a structured JSON lead score and personalised outreach summary. Scoring criteria: ICP fit (0-40), intent signals (0-30), contact quality (0-30). Total max 100."
+            },
+            {
+              "role": "user",
+              "content": "=Lead data:\n{{ JSON.stringify($json, null, 2) }}\n\nReturn JSON with keys: score (int), tier (string: hot/warm/cold), icp_fit_notes (string), suggested_opener (string, max 3 sentences)."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3,
+          "maxTokens": 600
+        }
+      },
+      "id": "a1b2c3d4-0006-0006-0006-000000000006",
+      "name": "GPT-4o – Score & Qualify Lead",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.3,
+      "position": [1120, 280]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.message.content;\nconst parsed = JSON.parse(raw);\nreturn [{ json: { ...parsed, lead_email: $('Webhook – New Lead').first().json.email, processed_at: new Date().toISOString() } }];"
+      },
+      "id": "a1b2c3d4-0007-0007-0007-000000000007",
+      "name": "Parse LLM Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 280]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.tier }}",
+              "rightValue": "cold",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0008-0008-0008-000000000008",
+      "name": "Filter: Hot or Warm Only",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 280]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{ $json.lead_email }}",
+        "additionalFields": {
+          "customProperties": [
+            { "property": "lead_score", "value": "={{ $json.score }}" },
+            { "property": "lead_tier", "value": "={{ $json.tier }}" },
+            { "property": "suggested_opener", "value": "={{ $json.suggested_opener }}" }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0009-0009-0009-000000000009",
+      "name": "HubSpot – Upsert Contact",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [1780, 180]
+    },
+    {
+      "parameters": {
+        "channel": "#sales-alerts",
+        "text": "=:fire: *New {{ $json.tier | upcase }} Lead Qualified*\n• Email: {{ $json.lead_email }}\n• Score: {{ $json.score }}/100\n• Opener: _{{ $json.suggested_opener }}_",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0010-0010-0010-000000000010",
+      "name": "Slack – Notify Sales Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1780, 360]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"ok\", \"tier\": \"{{ $json.tier }}\", \"score\": {{ $json.score }} }"
+      },
+      "id": "a1b2c3d4-0011-0011-0011-000000000011",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2000, 280]
+    }
+  ],
+  "connections": {
+    "Webhook – New Lead": {
+      "main": [[{ "node": "Validate Email Present", "type": "main", "index": 0 }]]
+    },
+    "Validate Email Present": {
+      "main": [
+        [
+          { "node": "Hunter.io – Company Lookup", "type": "main", "index": 0 },
+          { "node": "Clearbit – Firmographic Data", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "Hunter.io – Company Lookup": {
+      "main": [[{ "node": "Merge Enrichment Data", "type": "main", "index": 0 }]]
+    },
+    "Clearbit – Firmographic Data": {
+      "main": [[{ "node": "Merge Enrichment Data", "type": "main", "index": 1 }]]
+    },
+    "Merge Enrichment Data": {
+      "main": [[{ "node": "GPT-4o – Score & Qualify Lead", "type": "main", "index": 0 }]]
+    },
+    "GPT-4o – Score & Qualify Lead": {
+      "main": [[{ "node": "Parse LLM Response", "type": "main", "index": 0 }]]
+    },
+    "Parse LLM Response": {
+      "main": [[{ "node": "Filter: Hot or Warm Only", "type": "main", "index": 0 }]]
+    },
+    "Filter: Hot or Warm Only": {
+      "main": [
+        [
+          { "node": "HubSpot – Upsert Contact", "type": "main", "index": 0 },
+          { "node": "Slack – Notify Sales Team", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "HubSpot – Upsert Contact": {
+      "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]]
+    },
+    "Slack – Notify Sales Team": {
+      "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": ["lead-enrichment", "llm-agent", "sales-automation"],
+  "triggerCount": 0,
+  "updatedAt": "2026-05-19T00:00:00.000Z",
+  "versionId": "1"
+}
